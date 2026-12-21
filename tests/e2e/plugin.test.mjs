@@ -28,11 +28,26 @@ before(async()=>{
 });
 after(async()=>{await browser?.close()});
 
-async function setup({catastrophic=false,longPreview=false,popupFirst=true,closeTreeOnOutside=false,sidebar=false,nestedPaths=false}={}) {
+/**
+ * 创建隔离的思源宿主，按需模拟代码着色、富标题与运行时行内边界。
+ * @param {object} options 可选的场景开关；省略时保留基础搜索测试的固定数据。
+ * @param {boolean} options.inlineBoundaries 是否复现 3.9.0 的行内边界转换，默认关闭。
+ * @returns {Promise<object>} 测试页、页面错误和接口记录；浏览器或路由失败时拒绝。
+ */
+async function setup({catastrophic=false,longPreview=false,popupFirst=true,closeTreeOnOutside=false,sidebar=false,nestedPaths=false,inlineBoundaries=false}={}) {
   const page=await browser.newPage({viewport:{width:1280,height:900}});
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   const fixtureBodies = { ...bodies };
   const fixtureRows = rows.map(item => ({ ...item }));
+  if(inlineBoundaries){
+    // 无匹配的 image_utils.py 也带边界，确保整篇替换不会被无关块误拦截。
+    fixtureBodies[rootA]=paragraph(1,'\u200b<span data-type="code">\u2060my_vision_lib/</span>\u200b 是包名。')+
+      paragraph(2,'\u200b<span data-type="code">\u2060image_utils.py</span>\u200b：')+
+      paragraph(3,'  \u200b<wbr><span data-type="code">\u2060my_vision_lib</span>\u200b 保留缩进。')+
+      `<div data-node-id="${id(4)}" data-type="NodeCodeBlock"><div contenteditable="true">import my_vision_lib\nmy_vision_lib.resize_image("a.jpg", 800)\nmy_vision_lib.read_video("demo.mp4")</div></div>`+
+      paragraph(5,'\u200b<span data-type="code">\u2060my_vision_lib</span>\u200b 对外提供接口。')+
+      paragraph(8,'\u200b<span data-type="code">\u2060my_vision_lib</span>\u200b 可重复导入。');
+  }
   if(nestedPaths)fixtureRows.filter(row=>row.root_id===rootB).forEach(row=>{row.hpath='/Projects/Attention/Quasar'});
   if(longPreview){
     const text=Array.from({length:300},(_,n)=>`${n===0?'def ':''}preview prefix ${n}`).join('\n')+'\nfirst Search line\nsecond Search line\n'+Array.from({length:300},(_,n)=>`preview tail ${n}`).join('\n');
@@ -112,18 +127,36 @@ async function setup({catastrophic=false,longPreview=false,popupFirst=true,close
   await page.addStyleTag({content:'.protyle-wysiwyg--hl { position: relative; } .protyle-wysiwyg--hl::after { content: ""; position: absolute; inset: 0; background: #5576d830; pointer-events: none; }'});
   await page.addStyleTag({content:css});
   await page.addScriptTag({content:documentBundle.outputFiles[0].text});
-  await page.evaluate(({rootA,rootB,bodies,popupFirst,closeTreeOnOutside})=>{
+  await page.evaluate(({rootA,rootB,bodies,popupFirst,closeTreeOnOutside,inlineBoundaries})=>{
     window.noteBodies={...bodies};window.noteTitles={[rootA]:"Search handbook",[rootB]:"Quasar"};
+    /**
+     * 模拟原生渲染后 ZWSP 到 WORD JOINER 的转换，内核快照保持原样。
+     * @param {HTMLElement} element 正文容器，不得传入标题片段。
+     * @param {string} html 模拟内核保存的规范 BlockDOM。
+     * @returns {void} 无返回值，仅更新测试编辑器；非法 DOM 操作直接抛出。
+     */
+    const renderBody=(element,html)=>{
+      element.innerHTML=html;
+      if(!inlineBoundaries)return;
+      for(const span of element.querySelectorAll('span[data-type~="code"]')){
+        let previous=span.previousSibling;
+        while(previous?.nodeName==='WBR')previous=previous.previousSibling;
+        if(previous?.nodeType===Node.TEXT_NODE&&previous.data.endsWith('\u200b')&&/^[\s\u200b]*$/u.test(previous.data.slice(0,-1))){
+          previous.replaceData(previous.length-1,1,'\u2060');span.setAttribute('data-inline-boundary','');
+        }
+      }
+    };
     const makeEditor=(rootID,selector)=>{
       const element=document.querySelector(selector);
       const protyle={element,block:{id:rootID,rootID,showAll:false,mode:0,action:[]},options:{blockId:rootID},notebookId:rootID===rootA?'notebook-a':'notebook-b',wysiwyg:{element:element.querySelector('.protyle-wysiwyg')}};
       protyle.getInstance=()=>({protyle,flushPendingTransactions:async()=>{},reload:()=>{
-        protyle.wysiwyg.element.innerHTML=window.noteBodies[rootID];
+        renderBody(protyle.wysiwyg.element,window.noteBodies[rootID]);
         protyle.element.querySelector('.protyle-title__input').textContent=window.noteTitles[rootID];
       }});
       return {protyle};
     };
     window.editors=[makeEditor(rootA,'#editor-a'),makeEditor(rootB,'#editor-b')];
+    if(inlineBoundaries)window.editors[0].protyle.getInstance().reload();
     window.nativeSearchCount=0;
     window.hostEscapeCount=0;
     // Reproduce a host capture handler that blocks Escape before the search bar can bubble it.
@@ -144,7 +177,7 @@ async function setup({catastrophic=false,longPreview=false,popupFirst=true,close
       const editor=window.editors.find(item=>item.protyle.block.rootID===root);
       window.editors.forEach(item=>item.protyle.element.classList.toggle('fn__none',item!==editor));
       if(!editor.protyle.block.showAll){
-        editor.protyle.wysiwyg.element.innerHTML=window.noteBodies[root];
+        renderBody(editor.protyle.wysiwyg.element,window.noteBodies[root]);
         if(doc.id!==root&&!doc.action?.includes('cb-get-context')){
           const block=editor.protyle.wysiwyg.element.querySelector(`[data-node-id="${doc.id}"]`);
           editor.protyle.wysiwyg.element.innerHTML=block?.outerHTML||'';
@@ -163,7 +196,7 @@ async function setup({catastrophic=false,longPreview=false,popupFirst=true,close
     }};
     window.module={exports:{}};window.exports=window.module.exports;
     window.require=name=>{if(name==='siyuan')return window.siyuanStub;throw new Error(name)};
-  },{rootA,rootB,bodies:fixtureBodies,popupFirst,closeTreeOnOutside});
+  },{rootA,rootB,bodies:fixtureBodies,popupFirst,closeTreeOnOutside,inlineBoundaries});
   if(sidebar)await page.evaluate(()=>{
     const center=document.createElement('div');center.className='layout__center';center.style.cssText='position:fixed;left:240px;right:160px;top:32px;bottom:24px;display:flex;flex-direction:column;min-height:0;overflow:hidden';
     const tabs=document.querySelector('.layout-tab-container');tabs.style.cssText='width:100%;height:auto;min-height:0;flex:1;margin:0';center.append(tabs);document.body.append(center);
@@ -300,6 +333,31 @@ test('DOM extraction preserves formatted matches and excludes containers and act
   }finally{await page.close()}
 });
 
+test('3.9.0 runtime boundary normalization preserves Unicode, DOM and UTF-16 match offsets',async()=>{
+  const {page}=await setup();
+  try{
+    const result=await page.evaluate(()=>{
+      // 仅有宿主边界标记的末尾守卫可还原，其余 WORD JOINER 必须保留。
+      const pairs=[
+        ['\u200b<span data-type="code">\u2060my_vision_lib</span>\u200b','\u2060<span data-type="code" data-inline-boundary>\u2060my_vision_lib</span>\u200b'],
+        ['  \u200b<wbr><span data-type="code">\u2060my_vision_lib</span>','  \u2060<wbr><span data-type="code" data-inline-boundary>\u2060my_vision_lib</span>'],
+        ['\u2060\u200b<span data-type="kbd">my_vision_lib</span>','\u2060\u2060<span data-type="kbd" data-inline-boundary>my_vision_lib</span>'],
+      ];
+      const results=pairs.map(([saved,live])=>{
+        const a=document.createElement('div'),b=document.createElement('div');a.innerHTML=saved;b.innerHTML=live;document.body.append(a,b);
+        const before=b.innerHTML,canonical=window.DocumentSearch.readBlock(a,'p'),rendered=window.DocumentSearch.readBlock(b,'p');
+        const start=rendered.text.indexOf('my_vision_lib');
+        const range=window.DocumentSearch.matchRange(rendered,{start,end:start+13});
+        return {equal:canonical.text===rendered.text,selected:range.toString(),untouched:b.innerHTML===before};
+      });
+      const plain=document.createElement('div');plain.textContent='\u2060前缀\u2060正文\u2060';
+      const code=document.createElement('div');code.dataset.type='NodeCodeBlock';code.textContent='name\u2060value\u200b';
+      return {results,plain:window.DocumentSearch.readBlock(plain,'p').text,code:window.DocumentSearch.readBlock(code,'c').text};
+    });
+    assert.deepEqual(result,{results:Array.from({length:3},()=>({equal:true,selected:'my_vision_lib',untouched:true})),plain:'\u2060前缀\u2060正文\u2060',code:'name\u2060value\u200b'});
+  }finally{await page.close()}
+});
+
 test('capture a review screenshot',async()=>{
   const {page}=await setup();
   try {
@@ -348,6 +406,48 @@ test('local arrow expands replacement; single, whole-document all and undo persi
     assert.equal(await page.locator(`#editor-a [data-node-id="${id(2)}"] strong`).textContent(),'Found');
     await page.locator('.syp-searchbar .syp-undo-replace').click();await counter(page,'1 / 8');
     assert.equal(await page.locator(`#editor-a [data-node-id="${id(2)}"] strong`).textContent(),'Sea');
+    assert.deepEqual(errors,[]);
+  }finally{await page.close()}
+});
+
+test('3.9.0 inline editor boundaries allow all seven replacements, undo and a single replacement',async()=>{
+  const {page,errors}=await setup({inlineBoundaries:true});
+  try{
+    // 同时覆盖独立守卫节点、与缩进合并的守卫和守卫后的 WBR。
+    await page.locator('#editor-a .protyle-title__input').click();await page.keyboard.press('Control+f');
+    await page.locator('.syp-searchbar .syp-query-input').fill('my_vision_lib');await counter(page,'1 / 7');
+    await page.locator('.syp-searchbar .syp-replace-toggle').click();
+    await page.locator('.syp-searchbar .syp-replacement-input').fill('my_package');
+    await page.getByRole('button',{name:'替换当前搜索范围内的全部匹配',exact:true}).click();
+    // 等待最终结果，避免把“已替换 2 / 7 处”这类进行中反馈当成完成。
+    await page.waitForFunction(()=>/已替换 7 处|尚未保存/.test(document.querySelector('.syp-local-status')?.textContent||''));
+    assert.match(await page.locator('.syp-local-status').textContent(),/已替换 7 处/);
+    const replaced=await page.evaluate(root=>window.noteBodies[root],rootA);
+    assert.equal((replaced.match(/my_vision_lib/g)||[]).length,0);assert.equal((replaced.match(/my_package/g)||[]).length,7);
+    assert.ok(replaced.includes('image_utils.py'));assert.ok(replaced.includes('  \u200b<wbr>'));
+    await page.locator('.syp-searchbar .syp-undo-replace').click();await counter(page,'1 / 7');
+    assert.match(await page.locator('.syp-local-status').textContent(),/已撤销 7/);
+    await page.getByRole('button',{name:'替换当前匹配',exact:true}).click();await counter(page,'1 / 6');
+    assert.equal(await page.evaluate(root=>(window.noteBodies[root].match(/my_package/g)||[]).length,rootA),1);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close()}
+});
+
+test('3.9.0 boundary normalization still rejects genuine unsaved edits in an unrelated block',async()=>{
+  const {page,errors}=await setup({inlineBoundaries:true});
+  try{
+    await page.locator('#editor-a .protyle-title__input').click();await page.keyboard.press('Control+f');
+    await page.locator('.syp-searchbar .syp-query-input').fill('my_vision_lib');await counter(page,'1 / 7');
+    const before=await page.evaluate(root=>window.noteBodies[root],rootA);
+    // 保存适配器故意不落盘，模拟等待保存的真实正文改动；替换不能覆盖它。
+    await page.locator(`#editor-a [data-node-id="${id(2)}"] [contenteditable]`).evaluate(node=>node.append(' 未保存的修改'));
+    await counter(page,'1 / 7');
+    await page.locator('.syp-searchbar .syp-replace-toggle').click();
+    await page.locator('.syp-searchbar .syp-replacement-input').fill('my_package');
+    await page.getByRole('button',{name:'替换当前搜索范围内的全部匹配',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('.syp-local-status')?.textContent.includes('尚未保存'));
+    assert.equal(await page.evaluate(root=>window.noteBodies[root],rootA),before);
+    assert.ok((await page.locator(`#editor-a [data-node-id="${id(2)}"]`).textContent()).includes('未保存的修改'));
     assert.deepEqual(errors,[]);
   }finally{await page.close()}
 });
