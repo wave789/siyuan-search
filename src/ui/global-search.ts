@@ -43,6 +43,7 @@ export class GlobalSearch {
   private readonly separator = el("div", "syp-pane-divider");
   private readonly heading = el("header", "syp-dialog-header");
   private readonly searchRow = el("div", "syp-global-search-row");
+  private readonly filters = el("div", "syp-filters");
   private readonly closeButton = iconButton("close", "关闭（Esc）", () => this.close());
   private readonly openWindow: HTMLButtonElement;
   private readonly resultTree: ResultTree;
@@ -92,7 +93,7 @@ export class GlobalSearch {
     this.unsubscribeReplacement = host.replacements.subscribe(() => { if (!this.disposed) this.updateReplaceControls(); });
     const searchIcon = el("span", "syp-search-icon"); searchIcon.append(icon("search"));
     search.append(this.replaceControls.toggle, searchIcon, this.input, options);
-    const filters = el("div", "syp-filters");
+    const filters = this.filters;
     const label = el("label", "syp-scope-label", "作用域");
     this.scope.setAttribute("aria-label", "搜索范围");
     this.addScope("all", "全部笔记本");
@@ -155,7 +156,7 @@ export class GlobalSearch {
   get presentation(): "popup" | "tree" { return this.mode; }
   get dismissOnEscape(): boolean { return this.mode === "popup" || this.host.closeOnOutside?.() === true; }
 
-  /** Promote the current search without a second scan, preview request or loss of selection. */
+  /** 切换到底部目录树，复用当前控件和预览，保留搜索状态而不重新检索。 */
   openFindWindow(): void {
     if (this.disposed || this.mode === "tree") return;
     this.mode = "tree";
@@ -165,7 +166,9 @@ export class GlobalSearch {
     this.heading.title = "";
     this.dialog.setAttribute("aria-modal", "false"); this.dialog.setAttribute("aria-label", "目录树查找窗口");
     this.list.setAttribute("role", "tree"); this.list.setAttribute("aria-label", "按目录分组的搜索结果");
-    this.heading.append(this.searchRow, this.closeButton);
+    // 直接移动原控件，让范围、统计和进度集中到顶部，同时保留事件与当前值。
+    this.filters.append(this.summary, this.progress, this.stop);
+    this.heading.append(this.searchRow, this.filters, this.closeButton);
     this.openWindow.hidden = true;
     this.closeButton.title = "关闭查找窗口"; this.closeButton.setAttribute("aria-label", "关闭查找窗口");
     this.splitControls.destroy(); this.splitControls = new DialogSplit(this.body, this.separator, "columns");

@@ -925,6 +925,34 @@ test('default bottom find panel starts beside the sidebar, reserves editor space
     await doc.click();assert.equal(await page.locator('.syp-result').count(),3);
     await page.locator('.syp-query-input').fill('Quasar');await page.waitForFunction(()=>document.querySelector('.syp-summary')?.textContent==='1 处匹配 · 1 篇文档');
     assert.equal(await page.locator('.syp-result').count(),0);assert.equal(await doc.getAttribute('aria-expanded'),'false');
+    // 宽面板应将辅助信息放在输入框右侧，底部不再占用结果区域。
+    await page.setViewportSize({width:1920,height:1080});
+    await page.waitForFunction(()=>document.querySelector('.syp-dialog--tree').getBoundingClientRect().width>1400);
+    await mkdir('artifacts',{recursive:true});await page.locator('.syp-dialog--tree').screenshot({path:'artifacts/global-search-toolbar-wide.png'});
+    const searchBox=await page.locator('.syp-global-search-row').boundingBox();
+    for(const selector of ['.syp-select','.syp-summary','.syp-progress']){
+      const box=await page.locator(selector).boundingBox();
+      assert.ok(box.x>=searchBox.x+searchBox.width,'搜索信息应位于输入框右侧');
+      assert.ok(Math.abs(box.y+box.height/2-searchBox.y-searchBox.height/2)<2,`宽面板的顶部信息应保持同一行：${selector} ${JSON.stringify({searchBox,box})}`);
+    }
+    assert.equal(await page.locator('.syp-dialog-footer').isVisible(),false);
+    await page.locator('.syp-select').selectOption('notebook:notebook-b');
+    await page.locator('.syp-query-input').fill('Search');await page.waitForFunction(()=>document.querySelector('.syp-summary')?.textContent==='3 处匹配 · 1 篇文档');
+    await page.addStyleTag({content:'body { --b3-theme-background:#1e1e1e; --b3-theme-surface:#252526; --b3-theme-on-background:#d4d4d4; --b3-theme-on-surface:#969696; --b3-border-color:#454545; --b3-theme-primary:#7ba7ff; }'});
+    await mkdir('artifacts',{recursive:true});await page.locator('.syp-dialog--tree').screenshot({path:'artifacts/global-search-toolbar-wide.png'});
+    await page.locator('.syp-dialog-header').screenshot({path:'artifacts/global-search-toolbar.png'});
+    // 侧栏挤窄文档区后，控件允许换行，但关闭按钮和统计仍须完整可见。
+    await page.setViewportSize({width:800,height:900});
+    await page.waitForFunction(()=>document.querySelector('.syp-dialog--tree').getBoundingClientRect().width<=400);
+    const narrow=await page.locator('.syp-dialog--tree').boundingBox();
+    for(const selector of ['.syp-global-search-row','.syp-select','.syp-summary','.syp-progress','button[aria-label="关闭查找窗口"]']){
+      const box=await page.locator(selector).boundingBox();
+      assert.ok(box.x>=narrow.x&&box.x+box.width<=narrow.x+narrow.width+1,'窄面板控件不应超出窗口');
+    }
+    await page.locator('.syp-dialog--tree').screenshot({path:'artifacts/global-search-toolbar-narrow.png'});
+    await page.locator('[data-option="regex"]').click();await page.locator('.syp-query-input').fill('[');
+    await page.waitForFunction(()=>document.querySelector('.syp-summary')?.textContent.includes('搜索失败'));
+    assert.equal(await page.locator('.syp-summary').isVisible(),true);
     await page.locator('#editor-a .protyle-title__input').click();assert.equal(await page.locator('.syp-dialog--tree').count(),1);
     await page.keyboard.press('Escape');assert.equal(await page.locator('.syp-dialog--tree').count(),1);
     await page.getByRole('button',{name:'关闭查找窗口',exact:true}).click();assert.equal(await page.locator('.syp-dialog').count(),0);
