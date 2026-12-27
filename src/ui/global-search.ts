@@ -181,7 +181,12 @@ export class GlobalSearch {
 
   private onOutside = (event: MouseEvent): void => {
     if (this.disposed || this.mode !== "tree" || !this.host.closeOnOutside?.() || event.button !== 0) return;
-    if (event.target instanceof Node && !this.dialog.contains(event.target)) this.close(false);
+    const target = event.target;
+    if (!(target instanceof Node) || this.dialog.contains(target)) return;
+    const element = target.nodeType === 1 ? target as Element : target.parentElement;
+    // 窗口按钮和标题栏双击是窗口操作，不应被当成离开搜索区域的点击。
+    if (element?.closest('[id="windowControls"], [id="windowControlsLeft"], [id="drag"]')) return;
+    this.close(false);
   };
   private onOutsideFocus = (event: FocusEvent): void => {
     const target = event.target as HTMLElement | null;
@@ -265,7 +270,7 @@ export class GlobalSearch {
       if (controller.signal.aborted || this.disposed) return;
       this.searchReady = true;
       this.updateSummary(false);
-      if (truncated) this.summary.textContent += " · 已达 1,000 处上限，请缩小范围";
+      if (truncated) this.summary.append(el("span", "syp-summary-note", " · 已达 1,000 处上限，请缩小范围"));
       if (!this.hits.length) this.renderEmpty("没有找到匹配项", "尝试关闭整词匹配，或切换搜索范围。");
     } catch (error) {
       if (controller.signal.aborted || isAbort(error) || this.disposed) return;
@@ -283,7 +288,10 @@ export class GlobalSearch {
 
   private updateSummary(searching: boolean): void {
     const documents = new Set(this.hits.map(hit => hit.block.root_id));
-    this.summary.textContent = `${this.hits.length.toLocaleString()} 处匹配 · ${documents.size} 篇文档${searching ? " · 搜索中…" : this.feedback ? ` · ${this.feedback}` : ""}`;
+    // 分组保留完整计数，空间不足时让状态提示独立换行。
+    this.summary.replaceChildren(el("span", "syp-summary-count", `${this.hits.length.toLocaleString()} 处匹配 · ${documents.size} 篇文档`));
+    const note = searching ? "搜索中…" : this.feedback;
+    if (note) this.summary.append(el("span", "syp-summary-note", ` · ${note}`));
   }
 
   private renderEmpty(title = "搜索你的笔记", description = "支持普通文本、整词与正则表达式搜索"): void {
@@ -444,7 +452,7 @@ export class GlobalSearch {
     this.updateReplaceControls();
     this.controller?.abort(); this.controller = undefined;
     this.stop.hidden = true; this.list.setAttribute("aria-busy", "false");
-    this.updateSummary(false); this.summary.textContent += " · 已停止，保留已有结果";
+    this.updateSummary(false); this.summary.append(el("span", "syp-summary-note", " · 已停止，保留已有结果"));
   }
 
   close(restoreFocus = true): void {

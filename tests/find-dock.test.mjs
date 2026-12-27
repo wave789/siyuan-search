@@ -48,6 +48,20 @@ test('replacing the editor layout transfers reserved space to the new center',()
     f.dock.destroy();assert.equal(replacement.classList.contains('syp-find-host'),false);
   }finally{f.close()}
 });
+test('transient zero-sized layout during maximize keeps the last bounds and user height',()=>{
+  const f=fixture();try{
+    f.handle.dispatchEvent(event('keydown',{key:'ArrowUp'}));
+    const before=f.rect(),reserved=f.anchor.style.getPropertyValue('--syp-find-height');
+    // 窗口切换过程中可能先收到宽或高为零的观测结果，随后才有最终尺寸。
+    for(const rect of [{left:250,top:50,width:0,height:800},{left:250,top:50,width:1500,height:0}]){
+      f.anchor.rect=rect;f.observers[0].callback();assert.deepEqual(f.rect(),before);
+      assert.equal(f.anchor.style.getPropertyValue('--syp-find-height'),reserved);
+    }
+    f.anchor.rect={left:250,top:50,width:1500,height:1000};f.win.innerWidth=1920;f.win.innerHeight=1080;
+    f.win.dispatchEvent(new Event('resize'));assert.equal(f.rect().height,before.height);
+    assert.equal(f.rect().width,1500);assert.equal(f.rect().top+f.rect().height,1050);
+  }finally{f.close()}
+});
 test('closing during a drag releases capture, all listeners, observers and reserved editor space',()=>{
   const f=fixture();try{
     f.handle.dispatchEvent(event('pointerdown'));const rect=f.rect();f.dock.destroy();

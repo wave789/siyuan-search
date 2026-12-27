@@ -58,7 +58,10 @@ export class FindDock {
       anchor.style.setProperty("--syp-find-base-padding", padding); anchor.classList.add("syp-find-host");
       this.resizeObserver.observe(anchor);
     }
-    const area = this.area(), rect = fitFindDock(area, this.height ?? area.height * .48);
+    const area = this.area();
+    // 最大化或还原的过渡尺寸不能覆盖上一次有效布局；后续观测会应用最终尺寸。
+    if (area.width <= 0 || area.height <= 0) return;
+    const rect = fitFindDock(area, this.height ?? area.height * .48);
     this.height = rect.height;
     anchor.style.setProperty("--syp-find-height", `${rect.height}px`);
     Object.assign(this.dialog.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });

@@ -32,13 +32,23 @@ after(async()=>{await browser?.close()});
  * 创建隔离的思源宿主，按需模拟代码着色、富标题与运行时行内边界。
  * @param {object} options 可选的场景开关；省略时保留基础搜索测试的固定数据。
  * @param {boolean} options.inlineBoundaries 是否复现 3.9.0 的行内边界转换，默认关闭。
+ * @param {boolean} options.largeResultSet 是否提供检索上限和大量文档的顶栏场景。
  * @returns {Promise<object>} 测试页、页面错误和接口记录；浏览器或路由失败时拒绝。
  */
-async function setup({catastrophic=false,longPreview=false,popupFirst=true,closeTreeOnOutside=false,sidebar=false,nestedPaths=false,inlineBoundaries=false}={}) {
+async function setup({catastrophic=false,longPreview=false,popupFirst=true,closeTreeOnOutside=false,sidebar=false,nestedPaths=false,inlineBoundaries=false,largeResultSet=false}={}) {
   const page=await browser.newPage({viewport:{width:1280,height:900}});
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   const fixtureBodies = { ...bodies };
   const fixtureRows = rows.map(item => ({ ...item }));
+  if(largeResultSet){
+    // 前 17,000 块不命中，随后命中 1,000 处并分布到 220 篇文档，复现长统计提示。
+    fixtureRows.splice(0,fixtureRows.length,...Array.from({length:18000},(_,n)=>{
+      const match=n-17000,document=match%220;
+      return {id:id(n+20),root_id:match<0?id(999999):document===0?rootB:id(300000+document),box:'notebook-b',
+        hpath:`/示例文档${document+1}`,type:'p',content:match<0?'与查询无关的正文':`将第 ${match+1} 段文字替换`};
+    }));
+    fixtureBodies[rootB]=paragraph(17020,'将第 1 段文字替换');
+  }
   if(inlineBoundaries){
     // 无匹配的 image_utils.py 也带边界，确保整篇替换不会被无关块误拦截。
     fixtureBodies[rootA]=paragraph(1,'\u200b<span data-type="code">\u2060my_vision_lib/</span>\u200b 是包名。')+
@@ -108,7 +118,7 @@ async function setup({catastrophic=false,longPreview=false,popupFirst=true,close
       if(indexed)indexed.content=saved.text;
       result=[{doOperations:[{id:data.id,action:'update',data:saved.dom}]}];
     }
-    else if(url.pathname==='/api/notebook/lsNotebooks') result={notebooks:[{id:'notebook-a',name:'测试笔记本',closed:false},{id:'notebook-b',name:'第二笔记本',closed:false}]};
+    else if(url.pathname==='/api/notebook/lsNotebooks') result={notebooks:[{id:'notebook-a',name:'测试笔记本',closed:false},{id:'notebook-b',name:largeResultSet?'深度学习知识汇总':'第二笔记本',closed:false}]};
     else if(url.pathname==='/api/query/sql') {
       sqlRequests++;
       const cursor=data.stmt.match(/id > '([^']*)'/)?.[1] || '';
@@ -958,6 +968,93 @@ test('default bottom find panel starts beside the sidebar, reserves editor space
     await page.getByRole('button',{name:'关闭查找窗口',exact:true}).click();assert.equal(await page.locator('.syp-dialog').count(),0);
     assert.equal(await page.locator('.syp-find-host').count(),0);assert.equal(await page.locator('.layout__center').evaluate(node=>getComputedStyle(node).paddingBottom),'0px');assert.deepEqual(errors,[]);
   }finally{await page.close()}
+});
+
+test('large result counts and the limit notice remain readable without crowding the toolbar',async()=>{
+  const {page,errors}=await setup({popupFirst:false,sidebar:true,largeResultSet:true});
+  try{
+    await page.evaluate(()=>Object.assign(document.querySelector('.layout__center').style,{left:'0px',right:'0px'}));
+    await page.setViewportSize({width:1417,height:900});
+    await page.locator('#editor-a .protyle-title__input').click();await page.keyboard.press('Control+Shift+f');
+    await page.locator('.syp-select').selectOption('notebook:notebook-b');await page.locator('.syp-query-input').fill('将');
+    await page.waitForFunction(()=>document.querySelector('.syp-summary')?.textContent==='1,000 处匹配 · 220 篇文档 · 已达 1,000 处上限，请缩小范围');
+    const summary=await page.locator('.syp-summary').boundingBox();
+    const lineHeight=await page.locator('.syp-summary').evaluate(node=>parseFloat(getComputedStyle(node).lineHeight));
+    assert.ok(summary.height<=lineHeight+1,'宽面板的完整统计与上限提示应在同一行');
+    assert.equal(await page.locator('.syp-progress').textContent(),'已检索 18,000 个内容块');
+    await page.addStyleTag({content:'body { --b3-theme-background:#1e1e1e; --b3-theme-surface:#252526; --b3-theme-on-background:#d4d4d4; --b3-theme-on-surface:#969696; --b3-border-color:#454545; --b3-theme-primary:#7ba7ff; }'});
+    await mkdir('artifacts',{recursive:true});await page.locator('.syp-dialog-header').screenshot({path:'artifacts/global-search-large-results.png'});
+    for(const width of [1100,760,420]){
+      await page.setViewportSize({width,height:900});
+      await page.waitForFunction(expected=>Math.abs(document.querySelector('.syp-dialog--tree').getBoundingClientRect().width-expected)<1,width);
+      const panel=await page.locator('.syp-dialog--tree').boundingBox();
+      for(const selector of ['.syp-global-search-row','.syp-select','.syp-summary','.syp-progress','button[aria-label="关闭查找窗口"]']){
+        const box=await page.locator(selector).boundingBox();
+        assert.ok(box.x>=panel.x&&box.x+box.width<=panel.x+panel.width+1,'控件不可超出窄面板');
+      }
+      const count=page.locator('.syp-summary-count');
+      const box=await count.boundingBox();assert.ok(box.height<=lineHeight+1,'匹配数与文档数不能拆成两行');
+      assert.equal(await page.locator('.syp-summary-note').textContent(),' · 已达 1,000 处上限，请缩小范围');
+    }
+    await page.locator('.syp-dialog-header').screenshot({path:'artifacts/global-search-large-results-narrow.png'});
+    await page.locator('[data-option="regex"]').click();await page.locator('.syp-query-input').fill('[');
+    await page.waitForFunction(()=>document.querySelector('.syp-summary')?.textContent.includes('搜索失败'));
+    assert.equal((await page.locator('.syp-summary').textContent()).includes('已达'),false);assert.deepEqual(errors,[]);
+  }finally{await page.close()}
+});
+
+test('maximize and restore preserve both global search layouts and state with either outside-close setting',async()=>{
+  for(const popupFirst of [false,true])for(const closeTreeOnOutside of [false,true]){
+    const f=await setup({popupFirst,closeTreeOnOutside,sidebar:true,longPreview:true});const {page,errors}=f;
+    try{
+      // 模拟宿主标题栏，用真实鼠标事件触发窗口按钮及标题栏双击。
+      await page.evaluate(()=>{
+        const controls=document.createElement('div');controls.id='windowControls';
+        controls.style.cssText='position:fixed;right:0;top:0;z-index:20000';
+        const button=document.createElement('button');button.innerHTML='<svg width="20" height="20"><rect width="16" height="16"/></svg>';
+        button.setAttribute('aria-label','最大化或还原窗口');controls.append(button);document.body.append(controls);
+        const drag=document.createElement('div');drag.id='drag';drag.textContent='窗口标题栏';
+        drag.style.cssText='position:fixed;left:260px;top:0;width:180px;height:24px;z-index:20000';document.body.append(drag);
+      });
+      await page.locator('#editor-a .protyle-wysiwyg').click();await page.keyboard.press('Control+Shift+f');
+      await page.locator('.syp-query-input').fill('Search');
+      await page.locator('.syp-select').selectOption('notebook:notebook-b');
+      await page.locator('[data-option="caseSensitive"]').click();
+      await page.waitForFunction(()=>document.querySelector('.syp-summary')?.textContent==='3 处匹配 · 1 篇文档');
+      await page.locator('.syp-replace-toggle').click();await page.locator('.syp-replacement-input').fill('保留替换文本');
+      if(!popupFirst)await page.locator('.syp-tree-branch[data-kind="document"]').click();
+      await page.locator('.syp-result').nth(1).click();
+      await page.waitForFunction(()=>{const range=Array.from(CSS.highlights.get('syp-preview-active')||[])[0];return range?.startContainer.textContent.slice(0,range.startOffset).endsWith('second ')});
+      await page.evaluate(()=>{
+        window.maximizePreview=document.querySelector('.syp-preview-reading');
+        const scroller=document.querySelector('.syp-preview-rich-scroll');scroller.scrollTop+=64;
+        window.maximizeScroll=scroller.scrollTop;
+      });
+      const requests=f.previewRequests.length,scans=f.sqlRequests;
+      for(const viewport of [{width:1920,height:1080},{width:1280,height:900}]){
+        await page.locator('#windowControls button').click();
+        assert.equal(await page.locator('.syp-dialog').count(),1,'窗口按钮不应销毁全局搜索');
+        await page.setViewportSize(viewport);
+        await page.waitForFunction(()=>{
+          const rect=document.querySelector('.syp-dialog')?.getBoundingClientRect();
+          return rect?.width>0&&rect.height>0&&rect.right<=innerWidth+1&&rect.bottom<=innerHeight+1;
+        });
+        assert.equal(await page.locator('.syp-query-input').inputValue(),'Search');
+        assert.equal(await page.locator('.syp-select').inputValue(),'notebook:notebook-b');
+        assert.equal(await page.locator('.syp-replacement-input').inputValue(),'保留替换文本');
+        assert.equal(await page.locator('[data-option="caseSensitive"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await page.locator('.syp-result[aria-selected="true"]').getAttribute('data-index'),'1');
+        assert.equal(await page.evaluate(()=>document.querySelector('.syp-preview-reading')===window.maximizePreview),true);
+        assert.ok(await page.evaluate(()=>Math.abs(document.querySelector('.syp-preview-rich-scroll').scrollTop-window.maximizeScroll)<2));
+      }
+      await page.locator('#drag').dblclick();assert.equal(await page.locator('.syp-dialog').count(),1);
+      assert.equal(f.previewRequests.length,requests);assert.equal(f.sqlRequests,scans);
+      if(!popupFirst&&closeTreeOnOutside){
+        await page.locator('#editor-a .protyle-title__input').click();assert.equal(await page.locator('.syp-dialog').count(),0);
+      }else await page.getByRole('button',{name:popupFirst?'关闭（Esc）':'关闭查找窗口',exact:true}).click();
+      assert.deepEqual(errors,[]);
+    }finally{await page.close()}
+  }
 });
 
 test('auto-close bottom panel dismisses on outside clicks and Escape while internal clicks keep it open',async()=>{

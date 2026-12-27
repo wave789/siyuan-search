@@ -95,6 +95,24 @@ test('explicit close returns to the latest editor focus and releases the tree li
     assert.equal(f.list.listenerCount,0);assert.equal(f.document.listenerCount,0);assert.equal(f.state.unsubscribed,true);
   }finally{f.close()}
 });
+
+test('window controls and titlebar interactions preserve auto-close search, while editor clicks still close it',async()=>{
+  const f=fixture({outside:true});try{
+    await ready(f);
+    const before={scans:f.state.scans,preview:f.state.preview.shows.length};
+    // 最大化按钮可能由 SVG 子元素承接点击，标题栏双击也会先产生 mousedown。
+    for(const id of ['windowControls','windowControlsLeft','drag']){
+      const bar=f.document.createElement('div');bar.setAttribute('id',id);
+      const button=f.document.createElement('button'),svg=f.document.createElement('svg');
+      bar.append(button);button.append(svg);f.document.body.append(bar);
+      f.document.dispatchEvent(event('mousedown',{target:svg}));
+      assert.equal(f.search.isOpen,true,`${id} 的窗口操作不应关闭搜索`);
+    }
+    assert.equal(f.state.scans,before.scans);assert.equal(f.state.preview.shows.length,before.preview);
+    const editor=f.document.createElement('div');f.document.body.append(editor);
+    f.document.dispatchEvent(event('mousedown',{target:editor}));assert.equal(f.search.isOpen,false);
+  }finally{f.close()}
+});
 test('showing more results extends the same document branch and preserves complete match totals',async()=>{
   const f=fixture({many:true});try{
     await ready(f);assert.equal(f.list.querySelectorAll('.syp-result').length,0);assert.ok(f.list.textContent.includes('110 处匹配'));
